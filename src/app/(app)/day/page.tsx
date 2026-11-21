@@ -2,7 +2,7 @@ import Link from "next/link";
 import ConfirmButton from "@/components/ConfirmButton";
 import DayItemPicker from "@/components/DayItemPicker";
 import { addDayExpense, deleteDayExpense } from "@/lib/actions";
-import { addDays, formatDate, formatINR, todayISO } from "@/lib/format";
+import { addDays, formatDate, formatINR, formatIndianNumber, todayISO } from "@/lib/format";
 import { getDict } from "@/lib/i18n";
 import { supabaseServer } from "@/lib/supabase/server";
 import { EXPENSE_CATEGORIES, PAID_VIA, UNITS } from "@/lib/types";
@@ -41,7 +41,7 @@ export default async function DayPage({
   ] = await Promise.all([
       supabase
         .from("expenses")
-        .select("id, item, vendor, category, amount, paid_via, clients(name)")
+        .select("id, item, vendor, category, amount, paid_via, qty, unit, clients(name)")
         .eq("date", day)
         .order("id"),
       supabase
@@ -262,7 +262,19 @@ export default async function DayPage({
                     : ""}
                 </span>
               </Link>
-              <span className="tnum shrink-0 font-extrabold">{formatINR(Number(e.amount), 0)}</span>
+              {/* He types how many on every line; the list used to drop it,
+                  so a ₹400 line read the same whether it was 2 or 200. */}
+              <span className="shrink-0 text-right">
+                <span className="tnum block font-extrabold">{formatINR(Number(e.amount), 0)}</span>
+                {Number(e.qty) > 0 && (
+                  <span className="tnum block text-xs text-stone-500">
+                    {formatIndianNumber(Number(e.qty), 2).replace(/\.?0+$/, "")}{" "}
+                    {e.unit || "Nos"}
+                    {Number(e.qty) !== 1 &&
+                      ` × ${formatINR(Number(e.amount) / Number(e.qty), Number(e.amount) % Number(e.qty) === 0 ? 0 : 2)}`}
+                  </span>
+                )}
+              </span>
               <form action={deleteDayExpense} className="shrink-0">
                 <input type="hidden" name="id" value={e.id} />
                 <input type="hidden" name="date" value={day} />
