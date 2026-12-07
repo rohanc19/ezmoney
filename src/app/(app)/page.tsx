@@ -1,8 +1,14 @@
 import Link from "next/link";
 import StatusPill from "@/components/StatusPill";
-import { approvedNotBilled, findDuplicateBills, labourDue, oldestUnpaidDate } from "@/lib/summary";
+import {
+  approvedNotBilled,
+  findDuplicateBills,
+  labourDue,
+  oldestUnpaidDate,
+  unbilledPurchases,
+} from "@/lib/summary";
 import { getDict } from "@/lib/i18n";
-import { daysBetween, formatDate, formatINR, formatMonth } from "@/lib/format";
+import { daysBetween, formatDate, formatINR, formatMonth, istDaysSince } from "@/lib/format";
 import { supabaseServer } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +37,15 @@ const balanceOf = (d: HomeDoc) => Number(d.total) - Number(d.amount_received);
 
 /** Past this, the wait is worth pointing at rather than just stating. */
 const CHASE_DAYS = 14;
+
+/**
+ * A reminder this recent means he has already done the thing the amber
+ * was asking for — the wait stops shouting until it goes stale again.
+ */
+const REMINDED_RECENTLY = 7;
+
+/** A shop run older than this with no bill is worth pointing at. */
+const BILL_NUDGE_DAYS = 7;
 
 export default async function HomePage({
   searchParams,
@@ -63,7 +78,7 @@ export default async function HomePage({
     .limit(1000);
 
   const [{ data: clientRows }, { data: labourRows }, { data: spendRows }] = await Promise.all([
-    supabase.from("clients").select("id, name").order("name"),
+    supabase.from("clients").select("id, name, last_reminded_at").order("name"),
     // What has to leave his pocket on Saturday. Money out belongs beside
     // money in on the screen he opens first.
     supabase.from("worker_entries").select("worker_id, kind, amount"),
@@ -72,16 +87,18 @@ export default async function HomePage({
     // where the individual lines belong.
     supabase
       .from("expenses")
-      .select("client_id, amount")
+      .select("client_id, amount, date")
       .not("client_id", "is", null)
       .is("billed_document_id", null),
   ]);
   const owedToLabour = labourDue(labourRows ?? []);
 
-  const unbilledSpend = new Map<string, number>();
+  const spendByClient = new Map<string, { date: string; amount: number }[]>();
   for (const e of spendRows ?? []) {
     if (!e.client_id) continue;
-    unbilledSpend.set(e.client_id, (unbilledSpend.get(e.client_id) ?? 0) + Number(e.amount));
+    const list = spendByClient.get(e.client_id) ?? [];
+    list.push({ date: e.date, amount: Number(e.amount) });
+    spendByClient.set(e.client_id, list);
   }
 
   const all = (allRaw ?? []) as unknown as HomeDoc[];
@@ -172,17 +189,22 @@ export default async function HomePage({
     /** Days since the oldest bill he is still owed on. 0 when none. */
     waiting: number;
     /**
-     * What he has bought for a customer he has never billed at all.
+     * What he has bought for this customer that no bill has claimed.
      *
-     * Only for customers with no bill, and deliberately so: a purchase
-     * made before `billed_document_id` existed carries no link, so on a
-     * customer who has been billed and paid it would read as unbilled
-     * work when it is nothing of the sort. With no bill on the books
-     * there is no such doubt — the money went out and nothing has gone
-     * back. Dinesh had ₹11,153 and 32 shop runs over four weeks against
-     * not one bill, not even a draft.
+     * For a customer with no bill at all, every tagged purchase — Dinesh
+     * had ₹11,153 and 32 shop runs over four weeks against not one bill.
+     * For one already billed, only what was bought after the latest
+     * invoice and since purchases started carrying a link (see
+     * `unbilledPurchases`); by December that was ₹64,000 across his
+     * customers, most of it on people he had billed once and stopped.
      */
     spentUnbilled: number;
+    /** True when the customer has bills, so the words say "since last bill". */
+    sinceBill: boolean;
+    /** Days since the oldest of those purchases. */
+    spentDays: number;
+    /** Calendar days since he last sent a reminder; null if never. */
+    remindedDays: number | null;
   };
   const byClient = new Map<
     string,
@@ -242,7 +264,15 @@ export default async function HomePage({
         const from = x ? oldestUnpaidDate(x.docs) : null;
         return from ? daysBetween(from) : 0;
       })(),
-      spentUnbilled: (x?.bills ?? 0) === 0 ? (unbilledSpend.get(c.id) ?? 0) : 0,
+      ...(() => {
+        const u = unbilledPurchases(spendByClient.get(c.id) ?? [], x?.docs ?? []);
+        return {
+          spentUnbilled: u.total,
+          sinceBill: u.sinceBill,
+          spentDays: u.oldest ? daysBetween(u.oldest) : 0,
+        };
+      })(),
+      remindedDays: c.last_reminded_at ? istDaysSince(c.last_reminded_at) : null,
     };
   });
   clientStates.sort((a, b) => {
@@ -265,6 +295,8 @@ export default async function HomePage({
   // split would leave an empty list under a heading, which reads as a
   // fault rather than a good week — so in that case everyone is shown.
   const showAllClients = searchParams.all === "1";
+  const remindedRecently = (c: ClientState) =>
+    c.remindedDays !== null && c.remindedDays < REMINDED_RECENTLY;
   const needsSomething = clientStates.filter(
     (c) => c.outstanding > 0.005 || c.spentUnbilled > 0.005
   );
@@ -436,25 +468,45 @@ export default async function HomePage({
                               {" · "}
                               <span
                                 className={
-                                  c.waiting >= CHASE_DAYS ? "font-bold text-amber-700" : ""
+                                  c.waiting >= CHASE_DAYS && !remindedRecently(c)
+                                    ? "font-bold text-amber-700"
+                                    : ""
                                 }
                               >
                                 {c.waiting === 1
                                   ? t.waitingOneDay
                                   : t.waitingDays.replace("{n}", String(c.waiting))}
                               </span>
+                              {remindedRecently(c) &&
+                                ` · ${
+                                  c.remindedDays === 0
+                                    ? t.remindedTodayShort
+                                    : t.remindedShort.replace("{n}", String(c.remindedDays))
+                                }`}
                             </>
-                          ) : c.spentUnbilled > 0.005 ? (
-                            <>
-                              {" · "}
-                              <span className="font-bold text-amber-700">
-                                {t.spentNotBilled.replace("{n}", formatINR(c.spentUnbilled, 0))}
-                              </span>
-                            </>
-                          ) : c.last ? (
+                          ) : c.spentUnbilled > 0.005 ? null : c.last ? (
                             ` · ${formatDate(c.last)}`
                           ) : (
                             ""
+                          )}
+                          {/* Its own line when a wait is already on the
+                              first, so neither crowds the other. */}
+                          {c.spentUnbilled > 0.005 && (
+                            <>
+                              {c.waiting > 0 ? <br /> : " · "}
+                              <span
+                                className={
+                                  !c.sinceBill || c.spentDays >= BILL_NUDGE_DAYS
+                                    ? "font-bold text-amber-700"
+                                    : ""
+                                }
+                              >
+                                {(c.sinceBill ? t.boughtSinceBill : t.spentNotBilled).replace(
+                                  "{n}",
+                                  formatINR(c.spentUnbilled, 0)
+                                )}
+                              </span>
+                            </>
                           )}
                         </span>
                       </span>

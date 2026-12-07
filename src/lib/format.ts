@@ -71,6 +71,17 @@ export function todayISO(): string {
   return ist.toISOString().slice(0, 10);
 }
 
+/**
+ * Whole calendar days in IST since a timestamp — 0 today, 1 yesterday —
+ * so "reminded yesterday" means his yesterday, not the server's.
+ */
+export function istDaysSince(ts: string): number {
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return 0;
+  const day = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  return daysBetween(day, new Date(todayISO() + "T00:00:00"));
+}
+
 /** 1234567.5 → "12,34,567.50" (Indian grouping) */
 export function formatIndianNumber(n: number, decimals = 2): string {
   const neg = n < 0;

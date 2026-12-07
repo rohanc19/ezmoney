@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function NewDocumentPage({
   searchParams,
 }: {
-  searchParams: { type?: string; points?: string };
+  searchParams: { type?: string; points?: string; client?: string };
 }) {
   const t = getDict();
   const type = searchParams.type === "invoice" ? "invoice" : "estimate";
@@ -50,6 +50,15 @@ export default async function NewDocumentPage({
     }));
   }
 
+  // "Bill these" on a customer opens the bill already on that customer, so
+  // the purchases picker shows their shop runs straight away. Its draft is
+  // kept apart from the ordinary new bill's — otherwise a half-typed bill
+  // for someone else would restore over the customer he just chose.
+  const presetClient =
+    searchParams.client && clients.some((c) => c.id === searchParams.client)
+      ? searchParams.client
+      : "";
+
   // Start a new bill with his usual service charge already filled in.
   const usualPercent = Number(profile?.default_service_charge_percent ?? 0);
 
@@ -69,7 +78,7 @@ export default async function NewDocumentPage({
         initial={{
           doc_date: today,
           due_date: "",
-          client_id: "",
+          client_id: presetClient,
           site_job: "",
           notes: "",
           status: "draft",
@@ -78,7 +87,7 @@ export default async function NewDocumentPage({
           service_charge_label: profile?.service_charge_label || "Service Charge",
         }}
         initialItems={pointRows}
-        variant={byPoints ? "points" : undefined}
+        variant={byPoints ? "points" : presetClient ? `client-${presetClient}` : undefined}
         clients={clients}
         rateCard={rateCard}
         unbilled={unbilled}

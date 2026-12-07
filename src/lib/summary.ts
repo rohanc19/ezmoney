@@ -319,3 +319,41 @@ export function nextMonth(key: string): string {
   const d = new Date(y, m, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
+
+/**
+ * The day `expenses.billed_document_id` started being written (0012).
+ * A purchase before it carries no link whether it was billed or not.
+ */
+export const LINK_START = "2026-10-02";
+
+/**
+ * What he has bought for one customer that no bill has claimed yet.
+ *
+ * With no bill at all there is no doubt: every untagged purchase counts.
+ * Once a customer has been billed, an old purchase with no link may well
+ * be on that bill — the link did not exist when it was made — so only
+ * purchases since the link existed *and* after the latest invoice count.
+ * Strictly after: something bought the morning a bill was written and
+ * typed onto it by hand would otherwise nag for ever.
+ *
+ * `oldest` is the earliest counted purchase, so the caller can tell a
+ * shop run from yesterday from one three weeks old.
+ */
+export function unbilledPurchases(
+  purchases: { date: string; amount: number | string; billed_document_id?: string | null }[],
+  bills: { type: string; doc_date: string }[]
+): { total: number; oldest: string | null; sinceBill: boolean } {
+  const lastInvoice = bills
+    .filter((b) => b.type === "invoice")
+    .reduce((m, b) => (b.doc_date > m ? b.doc_date : m), "");
+  const sinceBill = bills.length > 0;
+  let total = 0;
+  let oldest: string | null = null;
+  for (const p of purchases) {
+    if (p.billed_document_id) continue;
+    if (sinceBill && (p.date < LINK_START || p.date <= lastInvoice)) continue;
+    total += Number(p.amount);
+    if (!oldest || p.date < oldest) oldest = p.date;
+  }
+  return { total: Math.round(total * 100) / 100, oldest: total > 0.005 ? oldest : null, sinceBill };
+}

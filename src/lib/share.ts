@@ -119,3 +119,60 @@ export function buildBillEmail(b: BillEmailInput): BillEmail {
 
   return { subject, body, href, gmailHref };
 }
+
+export interface ReminderBill {
+  serial: string;
+  /** Already formatted dd-mmm-yyyy. */
+  date: string;
+  /** Already formatted with the rupee sign. */
+  balance: string;
+  /** The bill's full amount, only when part of it has been paid. */
+  of?: string;
+}
+
+/**
+ * The WhatsApp text for "you still owe me this".
+ *
+ * Bill by bill, because a customer with two jobs open has usually paid
+ * one in his head; the balance rather than the total on each, because
+ * repeating ₹21,600 at someone who has paid ₹20,000 of it reads as
+ * though the money never landed. English, like the printed bill — it
+ * goes to his customer, not to him.
+ */
+export function buildReminder(r: {
+  clientName: string;
+  bills: ReminderBill[];
+  /** Already formatted with the rupee sign. */
+  total: string;
+  upiId: string;
+  proprietorName: string;
+  businessName: string;
+  phone: string;
+}): string {
+  const lines: string[] = [];
+  lines.push(`Dear ${r.clientName || "Sir/Madam"},`);
+  lines.push("");
+  lines.push(
+    r.bills.length === 1
+      ? "A gentle reminder that this bill is still pending:"
+      : "A gentle reminder that these bills are still pending:"
+  );
+  lines.push("");
+  for (const b of r.bills) {
+    lines.push(`${b.serial} · ${b.date} · ${b.balance}${b.of ? ` (of ${b.of})` : ""}`);
+  }
+  if (r.bills.length > 1) {
+    lines.push("");
+    lines.push(`Total pending: ${r.total}`);
+  }
+  if (r.upiId) {
+    lines.push("");
+    lines.push(`UPI: ${r.upiId}`);
+  }
+  lines.push("");
+  lines.push("Thank you,");
+  if (r.proprietorName) lines.push(r.proprietorName);
+  if (r.businessName) lines.push(r.businessName);
+  if (r.phone) lines.push(r.phone);
+  return lines.join("\n");
+}

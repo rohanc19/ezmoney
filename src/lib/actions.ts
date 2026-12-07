@@ -371,6 +371,46 @@ export async function markSentIfDraft(documentId: string) {
   revalidatePath("/");
 }
 
+/**
+ * He has just opened WhatsApp with a reminder for this customer.
+ *
+ * Records when, so Home can tell a customer chased yesterday from one
+ * nobody has asked in a month. And the reminder lists every unpaid bill
+ * with its amount, so a draft among them has now reached the customer —
+ * sharing is sending, the same rule as the buttons on a bill.
+ */
+export async function markReminded(clientId: string) {
+  const { supabase, user } = await requireUser();
+  const { error } = await supabase
+    .from("clients")
+    .update({ last_reminded_at: new Date().toISOString() })
+    .eq("id", clientId)
+    .eq("user_id", user.id);
+  if (error) {
+    console.error("could not record reminder", error);
+    return;
+  }
+  const { data: drafts } = await supabase
+    .from("documents")
+    .select("id, total, amount_received")
+    .eq("client_id", clientId)
+    .eq("user_id", user.id)
+    .eq("type", "invoice")
+    .eq("status", "draft");
+  const owing = (drafts ?? [])
+    .filter((d) => Number(d.total) - Number(d.amount_received) > 0.005)
+    .map((d) => d.id);
+  if (owing.length > 0) {
+    await supabase
+      .from("documents")
+      .update({ status: "sent" })
+      .in("id", owing)
+      .eq("user_id", user.id);
+  }
+  revalidatePath(`/clients/${clientId}`);
+  revalidatePath("/");
+}
+
 export async function deleteDocument(formData: FormData) {
   const { supabase, user } = await requireUser();
   const id = String(formData.get("id") ?? "");

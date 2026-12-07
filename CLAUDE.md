@@ -86,6 +86,7 @@ supabase/migrations/0009_invoice_format.sql  due date, client PAN, bank branch, 
 supabase/migrations/0010_job_costs.sql  by-client indexes for job costing
 supabase/migrations/0011_day_prices.sql  expense shop/qty/unit; prices from the day book
 supabase/migrations/0012_bill_materials.sql  expenses.billed_document_id
+supabase/migrations/0013_reminders.sql  clients.last_reminded_at
 supabase/checklist_templates_seed.sql    his six section templates, from his notepad
 supabase/seed.sql                   demo data (attaches to first auth user)
 supabase/rate_card_seed.sql         his real rates, lifted from 22 of his old Excel bills
@@ -263,6 +264,31 @@ public/fonts/                       Manrope, Kannada, and the ₹ glyph fallback
   `src/lib/share.ts`. **Do not make the number required again** — adding a
   phone field to the client form is not the fix, it is the thing that was
   already optional and already skipped 24 times out of 27.
+- **Remind is one tap, and the tap is the record.** A customer who owes
+  money gets a full-width "Remind on WhatsApp" on their page: every unpaid
+  invoice oldest first, at its balance (with "of ₹X" once part-paid), the
+  total, his UPI ID — `buildReminder` in `src/lib/share.ts`. Tapping it
+  calls `markReminded`, which stamps `clients.last_reminded_at` and moves
+  any unpaid draft on that customer to sent (the message just told the
+  customer the amount; sharing is sending). On Home a reminder in the last
+  `REMINDED_RECENTLY` (7) days takes the amber off the waiting days and
+  says "reminded Nd ago" — he has already done what the colour asked. Days
+  are counted in IST by `istDaysSince`.
+- **"Bought, not billed" now covers customers already billed.** By
+  December ₹64,000 of purchases sat on customers billed once and then not
+  again — Dinesh alone ₹31,444. `unbilledPurchases` in
+  `src/lib/summary.ts` is the one rule, used by Home and the customer page:
+  no bill at all → every untagged purchase; otherwise only purchases dated
+  on or after `LINK_START` (2-Oct-2026, when 0012 began writing links)
+  *and strictly after* the latest invoice. Amber once the oldest is
+  `BILL_NUDGE_DAYS` (7) old. The customer page's "Bill these" opens
+  `/documents/new?type=invoice&client=<id>` with the customer chosen and
+  its own draft key (`variant`), so MaterialsPicker shows those purchases.
+- **A shop is a page, not an edit form.** `/shops/[id]` shows spent, this
+  month, runs (days, not lines), last visit, and every purchase by date
+  with who it was for and qty × rate; it reads `expenses.shop_id` (every
+  /day expense carries one). The list is ordered by spend. It still
+  enters nothing — see the price book note.
 - **A reminder quotes the balance, not the total.** Once a payment has
   arrived the WhatsApp text says what is still owed; repeating the full
   amount at a customer who has already paid ₹20,000 reads as though it

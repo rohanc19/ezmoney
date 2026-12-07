@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import ConfirmButton from "@/components/ConfirmButton";
+import RemindButton from "@/components/RemindButton";
 import StatusPill from "@/components/StatusPill";
 import { deleteClient } from "@/lib/actions";
 import { getDict } from "@/lib/i18n";
-import { formatDate, formatINR } from "@/lib/format";
+import { formatDate, formatINR, istDaysSince } from "@/lib/format";
 import { canShowMargin, jobCost } from "@/lib/jobcost";
-import { averageDaysToPay, type SummaryPayment } from "@/lib/summary";
+import { buildReminder, waLink } from "@/lib/share";
+import { averageDaysToPay, unbilledPurchases, type SummaryPayment } from "@/lib/summary";
 import { supabaseServer } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -27,8 +29,13 @@ export default async function ClientLedgerPage({
   const t = getDict();
   const supabase = supabaseServer();
 
-  const [{ data: client }, { data: docs }, { data: expenses }, { data: labourRows }] =
-    await Promise.all([
+  const [
+    { data: client },
+    { data: docs },
+    { data: expenses },
+    { data: labourRows },
+    { data: profile },
+  ] = await Promise.all([
     supabase.from("clients").select("*").eq("id", params.id).maybeSingle(),
     supabase
       .from("documents")
@@ -37,7 +44,7 @@ export default async function ClientLedgerPage({
       .order("doc_date", { ascending: false }),
     supabase
       .from("expenses")
-      .select("id, date, item, amount")
+      .select("id, date, item, amount, billed_document_id")
       .eq("client_id", params.id)
       .order("date", { ascending: false }),
     // Days worked on this customer's sites — the cost of the labour the
@@ -48,7 +55,11 @@ export default async function ClientLedgerPage({
       .select("amount")
       .eq("client_id", params.id)
       .eq("kind", "work"),
-    ]);
+    supabase
+      .from("business_profile")
+      .select("business_name, proprietor_name, phone, upi_id")
+      .maybeSingle(),
+  ]);
   if (!client) notFound();
 
   const invoices = (docs ?? []).filter((d) => d.type === "invoice");
@@ -87,6 +98,38 @@ export default async function ClientLedgerPage({
           : client.phone.replace(/\D/g, "")
       }`
     : null;
+
+  // ---- the reminder ----
+  // Every invoice still owed on, oldest first, at its balance. No phone
+  // number is needed: WhatsApp opens its own contact picker, and 24 of
+  // his 27 customers have none saved.
+  const owedBills = invoices
+    .filter((d) => Number(d.total) - Number(d.amount_received) > 0.005)
+    .sort((a, b) => a.doc_date.localeCompare(b.doc_date));
+  const remindHref =
+    owedBills.length > 0
+      ? waLink(
+          client.phone,
+          buildReminder({
+            clientName: client.name,
+            bills: owedBills.map((d) => ({
+              serial: d.serial_no,
+              date: formatDate(d.doc_date),
+              balance: formatINR(Number(d.total) - Number(d.amount_received), 0),
+              of: Number(d.amount_received) > 0 ? formatINR(Number(d.total), 0) : undefined,
+            })),
+            total: formatINR(outstanding, 0),
+            upiId: profile?.upi_id ?? "",
+            proprietorName: profile?.proprietor_name ?? "",
+            businessName: profile?.business_name ?? "",
+            phone: profile?.phone ?? "",
+          })
+        )
+      : null;
+  const remindedDays = client.last_reminded_at ? istDaysSince(client.last_reminded_at) : null;
+
+  // ---- bought for them, on no bill yet ----
+  const toBill = unbilledPurchases(expenses ?? [], docs ?? []);
 
   return (
     <main>
@@ -151,13 +194,48 @@ export default async function ClientLedgerPage({
           <Link href={`/clients/${client.id}/edit`} className="btn-secondary">
             {t.edit}
           </Link>
-          {wa && (
+          {wa && !remindHref && (
             <a href={wa} target="_blank" rel="noopener noreferrer" className="btn-secondary">
               {t.sendOnWhatsApp}
             </a>
           )}
         </div>
       </div>
+
+      {/* The one thing to do about money owed: ask for it. */}
+      {remindHref && (
+        <div className="mt-4">
+          <RemindButton clientId={client.id} href={remindHref} label={t.remindOnWhatsApp} />
+          {remindedDays !== null && (
+            <p className="mt-1.5 text-center text-sm font-semibold text-stone-500">
+              {remindedDays === 0
+                ? t.remindedToday
+                : remindedDays === 1
+                  ? t.remindedOneDay
+                  : t.remindedDays.replace("{n}", String(remindedDays))}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Material he laid out for them that no bill has claimed. The new
+          bill opens on this customer, and the picker on it offers exactly
+          these purchases to pull in. */}
+      {toBill.total > 0.005 && (
+        <div className="mt-4 rounded-2xl bg-amber-50 p-4">
+          <p className="font-semibold text-amber-900">
+            {t.boughtNotBilled}
+            {" · "}
+            <span className="tnum font-extrabold">{formatINR(toBill.total, 0)}</span>
+          </p>
+          <Link
+            href={`/documents/new?type=invoice&client=${client.id}`}
+            className="btn-secondary mt-3 w-full"
+          >
+            ＋ {t.billThese}
+          </Link>
+        </div>
+      )}
 
       {/* the numbers */}
       <div className="mt-4 grid grid-cols-3 gap-2">
